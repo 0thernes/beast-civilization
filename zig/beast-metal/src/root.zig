@@ -191,32 +191,46 @@ pub export fn beast_dot_b158_ref(packed_w: [*]const u8, x: [*]const i32, n_trits
 }
 
 pub export fn beast_dot_b158_simd(packed_w: [*]const u8, x: [*]const i32, n_trits: usize) callconv(.c) i64 {
-    const V8i64 = @Vector(8, i64);
-    var v_acc: V8i64 = @splat(0);
+    const V4i64 = @Vector(4, i64);
+    const V4i8 = @Vector(4, i8);
+    const zero: V4i64 = @splat(0);
+    const ones: V4i8 = @splat(1);
+    const neg_ones: V4i8 = @splat(-1);
+    var v_acc: V4i64 = zero;
     var i: usize = 0;
     var b: usize = 0;
 
-    // Process 8 bytes = 40 trits per SIMD loop iteration (5 x 8-wide int64 lanes)
-    while (i + 40 <= n_trits) : ({
-        i += 40;
-        b += 8;
+    // Process 4 bytes = 20 trits per iteration via compile-time TRIT5_LUT + 4-wide i64 SIMD
+    // masked add/sub (SSE2/AVX2/NEON native: zero 64-bit SIMD multiplies, zero division, zero stack spill).
+    while (i + 20 <= n_trits) : ({
+        i += 20;
+        b += 4;
     }) {
-        var w_buf: [40]i64 = undefined;
-        inline for (0..8) |bi| {
-            const row = TRIT5_LUT[packed_w[b + bi]];
-            inline for (0..5) |ti| {
-                w_buf[bi * 5 + ti] = row[ti];
-            }
-        }
+        const r0 = TRIT5_LUT[packed_w[b]];
+        const r1 = TRIT5_LUT[packed_w[b + 1]];
+        const r2 = TRIT5_LUT[packed_w[b + 2]];
+        const r3 = TRIT5_LUT[packed_w[b + 3]];
+        const weights = [20]i8{
+            r0[0], r0[1], r0[2], r0[3], r0[4],
+            r1[0], r1[1], r1[2], r1[3], r1[4],
+            r2[0], r2[1], r2[2], r2[3], r2[4],
+            r3[0], r3[1], r3[2], r3[3], r3[4],
+        };
         inline for (0..5) |chunk| {
-            const base = chunk * 8;
-            var xv: V8i64 = undefined;
-            var wv: V8i64 = undefined;
-            inline for (0..8) |lane| {
-                xv[lane] = x[i + base + lane];
-                wv[lane] = w_buf[base + lane];
-            }
-            v_acc += wv * xv;
+            const base = chunk * 4;
+            const xv: V4i64 = .{
+                x[i + base],
+                x[i + base + 1],
+                x[i + base + 2],
+                x[i + base + 3],
+            };
+            const wv: V4i8 = .{
+                weights[base],
+                weights[base + 1],
+                weights[base + 2],
+                weights[base + 3],
+            };
+            v_acc += @select(i64, wv == ones, xv, zero) - @select(i64, wv == neg_ones, xv, zero);
         }
     }
 
